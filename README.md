@@ -56,6 +56,16 @@ Open the Vite URL printed in the terminal (normally `http://localhost:5173`). Th
 
 The frontend proxy targets port `8001`. The Django API intentionally uses this port because another service was already listening on port `8000` during setup.
 
+## Use the portal on a phone on the same Wi-Fi
+
+1. Start Django on the computer with `.\venv\Scripts\python.exe manage.py runserver 127.0.0.1:8001` from `backend`.
+2. In another terminal, run `npm run dev:network` from `frontend`.
+3. On Windows, run `ipconfig` and note the computer's IPv4 address for the Wi-Fi adapter (for example, `192.168.1.25`).
+4. Connect the phone to the same Wi-Fi and open `http://192.168.1.25:5173`, replacing the example address with the computer's IPv4 address. If Windows Firewall prompts, allow Vite on private networks.
+5. Optionally add the page to the phone's home screen from the browser menu. It is a shortcut to the running development server, not an offline app.
+
+The Vite server forwards `/api` and `/media` requests to Django on the computer; Django itself stays bound to localhost. Bills and uploaded photos are stored on the computer, so keep both development servers running and do not close the computer while using the portal. On a phone, use **Take photo**; if the browser blocks live camera access over the local HTTP address, choose **Use device camera** in the fallback prompt. Live camera preview requires HTTPS. This development setup is for a trusted private Wi-Fi only: it has no login, and the development server should not be exposed to the public internet. For access outside the home network, deploy the frontend and backend behind HTTPS with production security settings and persistent hosted storage.
+
 ## Tests and checks
 
 ```powershell

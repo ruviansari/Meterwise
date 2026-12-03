@@ -218,6 +218,7 @@ function App() {
   const [calculation, setCalculation] = useState(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [openingPdf, setOpeningPdf] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
 
@@ -442,6 +443,10 @@ function App() {
       setError('Current meter reading must be greater than or equal to the previous reading.')
       return
     }
+    if (readingNeedsManualReview) {
+      setError('Review or correct both meter readings before saving this bill.')
+      return
+    }
     if (!rate || Number(rate) <= 0) {
       setError('Enter a unit rate greater than zero before saving this bill.')
       return
@@ -475,10 +480,14 @@ function App() {
       )
       const saved = await response.json()
       setCalculation(saved)
-      await refreshHistory()
       setMessage(existingBillForSelection
         ? 'Bill updated. Your receipt is ready to download.'
         : 'Bill saved. Your receipt is ready to download.')
+      try {
+        await refreshHistory()
+      } catch (cause) {
+        setError(`Bill saved, but history could not be refreshed: ${cause.message}`)
+      }
     } catch (cause) { setError(cause.message) }
     finally { setSaving(false) }
   }
@@ -503,6 +512,10 @@ function App() {
       setError('Current meter reading must be greater than or equal to the previous reading.')
       return
     }
+    if (readingNeedsManualReview) {
+      setError('Review or correct both meter readings before opening the receipt PDF.')
+      return
+    }
     if (!rate || Number(rate) <= 0) {
       setError('Enter a unit rate greater than zero before opening the receipt PDF.')
       return
@@ -517,24 +530,25 @@ function App() {
     }
     setError('')
     setMessage('')
-    if (calculation?.id) {
-      window.location.assign(`${API}/bills/${calculation.id}/receipt/?inline=1`)
-      return
-    }
-
-    const body = new FormData()
-    body.append('pg_name', pgName)
-    body.append('room_number', room)
-    body.append('tenant_name', tenant)
-    body.append('billing_month', `${month}-01`)
-    body.append('previous_reading', previous)
-    body.append('current_reading', current)
-    body.append('rate_per_unit', rate)
-    body.append('readings_confirmed', 'true')
-    body.append('previous_image', previousFile.file)
-    body.append('current_image', currentFile.file)
-
+    setOpeningPdf(true)
     try {
+      if (calculation?.id) {
+        window.location.assign(`${API}/bills/${calculation.id}/receipt/?inline=1`)
+        return
+      }
+
+      const body = new FormData()
+      body.append('pg_name', pgName)
+      body.append('room_number', room)
+      body.append('tenant_name', tenant)
+      body.append('billing_month', `${month}-01`)
+      body.append('previous_reading', previous)
+      body.append('current_reading', current)
+      body.append('rate_per_unit', rate)
+      body.append('readings_confirmed', 'true')
+      body.append('previous_image', previousFile.file)
+      body.append('current_image', currentFile.file)
+
       const response = await fetch(`${API}/receipts/preview/`, { method: 'POST', body })
       if (!response.ok) {
         let detail = `Could not create PDF (${response.status})`
@@ -551,6 +565,7 @@ function App() {
       window.location.assign(url)
     } catch (cause) {
       setError(cause.message)
+      setOpeningPdf(false)
     }
   }
 
@@ -646,7 +661,7 @@ function App() {
                 {currentFile && <figure className="receipt-meter-photo"><img src={currentFile.preview} alt="Current month meter" /><figcaption><span>Current meter</span><strong>{current || '—'} kWh</strong></figcaption></figure>}
               </div>}
               <div className="receipt-total"><span>Total electricity amount</span><strong>{displayTotal === '—' ? '—' : money(displayTotal)}</strong></div>
-              <div className="receipt-actions"><span><Icon name="clock" size={14} /> Bill date {today.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span><div><button className="secondary-button" type="button" onClick={printReceipt} disabled={!receiptActionsReady} title="Open the receipt PDF in a new tab"><Icon name="printer" size={15} /> Open PDF to print</button><button className="primary-button" type="button" onClick={saveBill} disabled={!receiptActionsReady || saving}><Icon name="check" size={16} /> {saving ? 'Saving…' : existingBillForSelection ? 'Update bill' : 'Save bill'}</button>{receiptActionHint && <small className="receipt-action-hint" role="status">{receiptActionHint}</small>}</div></div>
+              <div className="receipt-actions"><span><Icon name="clock" size={14} /> Bill date {today.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span><div><button className="secondary-button" type="button" onClick={printReceipt} disabled={!receiptActionsReady || openingPdf} title="Open the receipt PDF in this tab; use the PDF viewer to print"><Icon name="printer" size={15} /> {openingPdf ? 'Opening PDF…' : 'Open PDF to print'}</button><button className="primary-button" type="button" onClick={saveBill} disabled={!receiptActionsReady || saving}><Icon name="check" size={16} /> {saving ? 'Saving…' : existingBillForSelection ? 'Update bill' : 'Save bill'}</button>{receiptActionHint && <small className="receipt-action-hint" role="status">{receiptActionHint}</small>}</div></div>
             </div>
           </section>
 
