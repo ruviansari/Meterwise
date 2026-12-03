@@ -11,6 +11,10 @@ from rest_framework.test import APIClient
 from .ocr import extract_meter_reading
 
 
+TEST_MEDIA_ROOT = TemporaryDirectory()
+
+
+@override_settings(MEDIA_ROOT=TEST_MEDIA_ROOT.name)
 class BillingAPITests(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -88,21 +92,67 @@ class BillingAPITests(TestCase):
         receipt = self.client.get(f"/api/bills/{created.data['id']}/receipt/")
         self.assertEqual(receipt.status_code, 200)
         self.assertEqual(receipt['Content-Type'], 'application/pdf')
+        self.assertIn('attachment;', receipt['Content-Disposition'])
         self.assertTrue(receipt.content.startswith(b'%PDF-'))
+
+        printable_receipt = self.client.get(f"/api/bills/{created.data['id']}/receipt/?inline=1")
+        self.assertEqual(printable_receipt.status_code, 200)
+        self.assertIn('inline;', printable_receipt['Content-Disposition'])
 
         deleted = self.client.delete(f"/api/bills/{created.data['id']}/")
         self.assertEqual(deleted.status_code, 204)
         self.assertEqual(self.client.get('/api/bills/').data, [])
 
-    def test_receipt_includes_uploaded_meter_image(self):
-        image_bytes = BytesIO()
-        Image.new('RGB', (160, 90), color='white').save(image_bytes, format='PNG')
+    def test_updates_existing_bill_and_keeps_single_room_month_record(self):
+        payload = {
+            'pg_name': 'Maple House PG',
+            'room_number': '204',
+            'tenant_name': 'Asha',
+            'billing_month': '2026-03-01',
+            'previous_reading': '1000',
+            'current_reading': '1100',
+            'rate_per_unit': '8',
+            'readings_confirmed': 'true',
+        }
+        created = self.client.post('/api/bills/', payload, format='multipart')
+        self.assertEqual(created.status_code, 201, created.data)
+
+        updated_payload = {
+            **payload,
+            'tenant_name': 'Maya',
+            'previous_reading': '1100',
+            'current_reading': '1150',
+            'rate_per_unit': '10',
+        }
+        updated = self.client.put(
+            f"/api/bills/{created.data['id']}/",
+            updated_payload,
+            format='multipart',
+        )
+
+        self.assertEqual(updated.status_code, 200, updated.data)
+        self.assertEqual(updated.data['id'], created.data['id'])
+        self.assertEqual(updated.data['tenant_name'], 'Maya')
+        self.assertEqual(updated.data['units_consumed'], '50.000')
+        self.assertEqual(updated.data['total_amount'], '500.00')
+        self.assertEqual(len(self.client.get('/api/bills/').data), 1)
+
+    def test_receipt_includes_both_uploaded_meter_images(self):
+        previous_image_bytes = BytesIO()
+        Image.new('RGB', (160, 90), color='white').save(previous_image_bytes, format='PNG')
+        current_image_bytes = BytesIO()
+        Image.new('RGB', (120, 160), color='lightblue').save(current_image_bytes, format='PNG')
 
         with TemporaryDirectory() as media_root:
             with override_settings(MEDIA_ROOT=media_root):
-                upload = SimpleUploadedFile(
+                previous_upload = SimpleUploadedFile(
                     'previous-meter.png',
-                    image_bytes.getvalue(),
+                    previous_image_bytes.getvalue(),
+                    content_type='image/png',
+                )
+                current_upload = SimpleUploadedFile(
+                    'current-meter.png',
+                    current_image_bytes.getvalue(),
                     content_type='image/png',
                 )
                 created = self.client.post(
@@ -115,7 +165,8 @@ class BillingAPITests(TestCase):
                         'current_reading': '550',
                         'rate_per_unit': '8',
                         'readings_confirmed': 'true',
-                        'previous_image': upload,
+                        'previous_image': previous_upload,
+                        'current_image': current_upload,
                     },
                     format='multipart',
                 )
@@ -124,9 +175,70 @@ class BillingAPITests(TestCase):
                 receipt = self.client.get(f"/api/bills/{created.data['id']}/receipt/")
                 self.assertEqual(receipt.status_code, 200)
                 self.assertTrue(receipt.content.startswith(b'%PDF-'))
-                self.assertGreater(len(receipt.content), 2500)
+                self.assertEqual(receipt.content.count(b'/Subtype /Image'), 2)
+                self.assertGreater(len(receipt.content), 3000)
+
+    def test_generates_printable_preview_without_saving_bill(self):
+        previous_image_bytes = BytesIO()
+        Image.new('RGB', (160, 90), color='white').save(previous_image_bytes, format='PNG')
+        current_image_bytes = BytesIO()
+        Image.new('RGB', (120, 160), color='lightblue').save(current_image_bytes, format='PNG')
+        response = self.client.post(
+            '/api/receipts/preview/',
+            {
+                'pg_name': 'Maple House PG',
+                'room_number': '206',
+                'billing_month': '2026-05-01',
+                'previous_reading': '700',
+                'current_reading': '725',
+                'rate_per_unit': '8',
+                'readings_confirmed': 'true',
+                'previous_image': SimpleUploadedFile(
+                    'previous-meter.png',
+                    previous_image_bytes.getvalue(),
+                    content_type='image/png',
+                ),
+                'current_image': SimpleUploadedFile(
+                    'current-meter.png',
+                    current_image_bytes.getvalue(),
+                    content_type='image/png',
+                ),
+            },
+            format='multipart',
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response['Content-Type'], 'application/pdf')
+        self.assertIn('inline;', response['Content-Disposition'])
+        self.assertIn('electricity-receipt-preview.pdf', response['Content-Disposition'])
+        self.assertEqual(response.content.count(b'/Subtype /Image'), 2)
+        self.assertEqual(self.client.get('/api/bills/').data, [])
+
+    def test_generates_preview_when_bill_already_exists_for_room_and_month(self):
+        payload = {
+            'pg_name': 'Maple House PG',
+            'room_number': '206',
+            'billing_month': '2026-05-01',
+            'previous_reading': '700',
+            'current_reading': '725',
+            'rate_per_unit': '8',
+            'readings_confirmed': 'true',
+        }
+        created = self.client.post('/api/bills/', payload, format='multipart')
+        self.assertEqual(created.status_code, 201, created.data)
+
+        preview = self.client.post('/api/receipts/preview/', payload, format='multipart')
+
+        self.assertEqual(preview.status_code, 200, getattr(preview, 'data', None))
+        self.assertEqual(preview['Content-Type'], 'application/pdf')
+        self.assertTrue(preview.content.startswith(b'%PDF-'))
+        self.assertEqual(len(self.client.get('/api/bills/').data), 1)
 
     def test_updates_rate_and_property_settings(self):
+        initial = self.client.get('/api/settings/')
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.data['pg_name'], 'Happy Home')
+
         response = self.client.patch(
             '/api/settings/',
             {'pg_name': 'New House', 'default_rate': '9.25'},

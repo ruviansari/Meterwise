@@ -34,7 +34,93 @@ function Icon({ name, size = 20 }) {
 function ImageUpload({ label, file, onChange, busy, result, inputId, reading, correctionRequired, onReadingCorrection }) {
   const uploadInput = useRef(null)
   const cameraInput = useRef(null)
+  const videoRef = useRef(null)
+  const cameraStream = useRef(null)
+  const cameraRequestId = useRef(0)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [cameraOpen, setCameraOpen] = useState(false)
+  const [cameraBusy, setCameraBusy] = useState(false)
+  const [cameraError, setCameraError] = useState('')
+
+  useEffect(() => {
+    if (cameraOpen && cameraStream.current && videoRef.current) {
+      videoRef.current.srcObject = cameraStream.current
+    }
+  }, [cameraOpen, cameraBusy])
+
+  useEffect(() => () => {
+    cameraRequestId.current += 1
+    cameraStream.current?.getTracks().forEach((track) => track.stop())
+  }, [])
+
+  function closeCamera() {
+    cameraRequestId.current += 1
+    cameraStream.current?.getTracks().forEach((track) => track.stop())
+    cameraStream.current = null
+    setCameraOpen(false)
+    setCameraBusy(false)
+    setCameraError('')
+  }
+
+  async function startCamera() {
+    setCameraOpen(true)
+    setCameraBusy(true)
+    setCameraError('')
+    const requestId = ++cameraRequestId.current
+    if (!navigator.mediaDevices?.getUserMedia) {
+      setCameraError('Live camera preview is not available in this browser. Use your device camera or upload a photo instead.')
+      setCameraBusy(false)
+      return
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false,
+        video: { facingMode: { ideal: 'environment' } },
+      })
+      if (cameraRequestId.current !== requestId) {
+        stream.getTracks().forEach((track) => track.stop())
+        return
+      }
+      cameraStream.current = stream
+    } catch (cause) {
+      if (cameraRequestId.current !== requestId) return
+      const detail = cause.name === 'NotAllowedError' || cause.name === 'SecurityError'
+        ? 'Camera permission was denied. Allow camera access, or use your device camera or upload a photo.'
+        : cause.name === 'NotFoundError'
+          ? 'No camera was found. Connect a camera, or upload a meter photo instead.'
+          : `Could not start the camera: ${cause.message || 'unknown camera error'}. Use your device camera or upload a photo instead.`
+      setCameraError(detail)
+    } finally {
+      if (cameraRequestId.current === requestId) setCameraBusy(false)
+    }
+  }
+
+  function capturePhoto() {
+    const video = videoRef.current
+    if (!video?.videoWidth || !video.videoHeight) {
+      setCameraError('The camera is still starting. Wait a moment, then try again.')
+      return
+    }
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    const context = canvas.getContext('2d')
+    if (!context) {
+      setCameraError('This browser could not capture the photo. Use your device camera or upload a photo instead.')
+      return
+    }
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    canvas.toBlob((blob) => {
+      if (!blob) {
+        setCameraError('The photo could not be captured. Please try again.')
+        return
+      }
+      const photo = new File([blob], `meter-${label.toLowerCase().replaceAll(' ', '-')}-${Date.now()}.jpg`, { type: 'image/jpeg' })
+      closeCamera()
+      onChange(photo)
+    }, 'image/jpeg', 0.92)
+  }
 
   return (
     <div className="upload-card">
@@ -63,7 +149,7 @@ function ImageUpload({ label, file, onChange, busy, result, inputId, reading, co
       </label>
       <div className="photo-actions">
         <button type="button" className="photo-action" onClick={() => uploadInput.current?.click()}><Icon name="upload" size={14} /> Upload photo</button>
-        <button type="button" className="photo-action" onClick={() => cameraInput.current?.click()}><Icon name="camera" size={14} /> Take photo</button>
+        <button type="button" className="photo-action" onClick={startCamera}><Icon name="camera" size={14} /> Take photo</button>
         {file && <button type="button" className="photo-action photo-action-preview" onClick={() => setPreviewOpen(true)}><Icon name="expand" size={13} /> View full photo</button>}
       </div>
       <input ref={uploadInput} className="camera-input" type="file" accept="image/*" onClick={(event) => { event.currentTarget.value = '' }} onChange={(event) => onChange(event.target.files?.[0] || null)} />
@@ -80,9 +166,25 @@ function ImageUpload({ label, file, onChange, busy, result, inputId, reading, co
         <em>{result.suggestion && result.confidence >= 0.9 ? `${Math.round(result.confidence * 100)}% OCR confidence · check every digit before saving` : result.message || 'The reading was not clear enough to calculate.'}</em>
       </div>}
       {correctionRequired && <label className="reading-correction">
-        <span>{result?.suggestion ? 'Correct the detected reading' : 'Enter the reading shown on the meter'}</span>
-        <input type="number" min="0" step="0.001" value={reading} onChange={(event) => onReadingCorrection(event.target.value)} aria-label={`${label} meter reading correction`} />
+        <span>{result?.suggestion ? 'Confirm or correct the detected reading' : 'Enter the reading shown on the meter'}</span>
+        <input type="number" min="0" step="0.001" value={reading} onChange={(event) => onReadingCorrection(event.target.value)} onBlur={(event) => onReadingCorrection(event.target.value)} aria-label={`${label} meter reading correction`} />
       </label>}
+      {cameraOpen && <div className="camera-modal" role="dialog" aria-modal="true" aria-label={`Take ${label.toLowerCase()} meter photo`} onClick={closeCamera}>
+        <div className="camera-modal-card" onClick={(event) => event.stopPropagation()}>
+          <div className="camera-modal-head">
+            <div><strong>Take meter photo</strong><span>Keep the full meter display in frame.</span></div>
+            <button type="button" className="photo-modal-close" onClick={closeCamera} aria-label="Close camera"><Icon name="close" size={18} /></button>
+          </div>
+          {cameraBusy ? <div className="camera-message"><span className="spinner" /> Connecting to camera…</div>
+            : cameraError ? <div className="camera-error" role="alert">{cameraError}</div>
+              : <div className="camera-video-wrap"><video ref={videoRef} autoPlay playsInline muted aria-label="Live meter camera preview" /><span className="camera-frame" /></div>}
+          <div className="camera-modal-actions">
+            {cameraError
+              ? <><button type="button" className="secondary-button" onClick={() => { closeCamera(); cameraInput.current?.click() }}><Icon name="camera" size={15} /> Use device camera</button><button type="button" className="primary-button" onClick={() => { closeCamera(); uploadInput.current?.click() }}><Icon name="upload" size={15} /> Upload photo</button></>
+              : <><button type="button" className="secondary-button" onClick={closeCamera}>Cancel</button><button type="button" className="primary-button camera-capture-button" onClick={capturePhoto} disabled={cameraBusy}><Icon name="camera" size={16} /> Capture photo</button></>}
+          </div>
+        </div>
+      </div>}
       {previewOpen && file && <div className="photo-modal" role="dialog" aria-modal="true" aria-label={`${label} meter photo`} onClick={() => setPreviewOpen(false)}>
         <div className="photo-modal-card" onClick={(event) => event.stopPropagation()}>
           <div className="photo-modal-head"><strong>{label} meter photo</strong><button type="button" className="photo-modal-close" onClick={() => setPreviewOpen(false)} aria-label="Close photo"><Icon name="close" size={18} /></button></div>
@@ -96,8 +198,8 @@ function ImageUpload({ label, file, onChange, busy, result, inputId, reading, co
 
 function App() {
   const [today] = useState(() => new Date())
-  const [settings, setSettings] = useState({ pg_name: 'Maple House PG', default_rate: '8.00' })
-  const [pgName, setPgName] = useState('Maple House PG')
+  const [settings, setSettings] = useState({ pg_name: 'Happy Home', default_rate: '8.00' })
+  const [pgName, setPgName] = useState('Happy Home')
   const [rate, setRate] = useState('8.00')
   const [room, setRoom] = useState('')
   const [tenant, setTenant] = useState('')
@@ -124,6 +226,46 @@ function App() {
     const monthName = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'][Number(monthNumber) - 1]
     return monthName ? `${monthName} ${year}` : month
   }, [month])
+
+  const previousValue = Number(previous)
+  const currentValue = Number(current)
+  const readingsAreNumeric = previous !== '' && current !== ''
+    && Number.isFinite(previousValue)
+    && Number.isFinite(currentValue)
+  const readingMismatch = readingsAreNumeric && currentValue < previousValue
+  const readingScaleMismatch = readingsAreNumeric
+    && previousValue > 0
+    && currentValue > 0
+    && Math.max(previousValue, currentValue) / Math.min(previousValue, currentValue) >= 1000
+  const readingNeedsManualReview = readingMismatch
+    || (readingScaleMismatch && !(readingCorrections.previous && readingCorrections.current))
+  const calculationMatchesInputs = Boolean(calculation)
+    && Number(calculation.previous_reading) === previousValue
+    && Number(calculation.current_reading) === currentValue
+    && Number(calculation.rate_per_unit) === Number(rate)
+  const existingBillForSelection = history.find((bill) =>
+    bill.room_number === room.trim() && bill.billing_month.slice(0, 7) === month
+  )
+  const receiptActionsReady = Boolean(previousFile && currentFile)
+    && readingsAreNumeric
+    && !readingNeedsManualReview
+    && Number(rate) > 0
+    && Boolean(room.trim())
+    && !ocrBusy.previous
+    && !ocrBusy.current
+    && !calculating
+    && calculationMatchesInputs
+  let receiptActionHint = ''
+  if (!previousFile || !currentFile) receiptActionHint = 'Upload both meter photos to calculate the bill and enable saving or printing.'
+  else if (ocrBusy.previous || ocrBusy.current) receiptActionHint = 'Reading your meter photos…'
+  else if (readingMismatch) receiptActionHint = `Current reading (${currentValue.toLocaleString('en-IN')}) is less than previous reading (${previousValue.toLocaleString('en-IN')}). Correct the current meter reading in its photo card before saving or printing.`
+  else if (readingNeedsManualReview) receiptActionHint = 'Check both meter readings in the photo cards and confirm or correct them before saving or printing.'
+  else if (!rate || Number(rate) <= 0) receiptActionHint = 'Enter a unit rate greater than ₹0 to calculate the bill.'
+  else if (!readingsAreNumeric) receiptActionHint = 'Enter or correct both readings in the photo cards before saving or printing.'
+  else if (calculating) receiptActionHint = 'Calculating your bill…'
+  else if (!room.trim()) receiptActionHint = 'Enter a room number in Bill details to enable saving or printing.'
+  else if (existingBillForSelection) receiptActionHint = 'A bill already exists for this room and month. Saving will update that bill.'
+  else if (!calculationMatchesInputs) receiptActionHint = 'Wait for the bill calculation to finish before saving or printing.'
 
   async function request(url, options = {}) {
     const response = await fetch(url, options)
@@ -261,7 +403,8 @@ function App() {
       !previousReady
       || !currentReady
       || !rate
-      || Number(current) < Number(previous)
+      || readingMismatch
+      || (readingScaleMismatch && !(readingCorrections.previous && readingCorrections.current))
     ) return undefined
 
     const calculationKey = `${previous}:${current}:${rate}`
@@ -284,10 +427,33 @@ function App() {
       .finally(() => { if (active) setCalculating(false) })
 
     return () => { active = false }
-  }, [ocrResults, previous, current, rate, readingCorrections])
+  }, [ocrResults, previous, current, rate, readingCorrections, readingMismatch, readingScaleMismatch])
 
   async function saveBill() {
-    if (!calculation || !previousFile || !currentFile) return
+    if (!previousFile || !currentFile) {
+      setError('Upload both meter photos before saving this bill.')
+      return
+    }
+    if (!readingsAreNumeric) {
+      setError('Enter or confirm both meter readings before saving this bill.')
+      return
+    }
+    if (readingMismatch) {
+      setError('Current meter reading must be greater than or equal to the previous reading.')
+      return
+    }
+    if (!rate || Number(rate) <= 0) {
+      setError('Enter a unit rate greater than zero before saving this bill.')
+      return
+    }
+    if (!room.trim()) {
+      setError('Enter a room number in Bill details before saving this bill.')
+      return
+    }
+    if (!calculationMatchesInputs) {
+      setError('Wait for a valid bill calculation before saving this bill.')
+      return
+    }
     setSaving(true)
     setError('')
     setMessage('')
@@ -303,11 +469,16 @@ function App() {
       body.append('readings_confirmed', 'true')
       if (previousFile) body.append('previous_image', previousFile.file)
       if (currentFile) body.append('current_image', currentFile.file)
-      const response = await request(`${API}/bills/`, { method: 'POST', body })
+      const response = await request(
+        existingBillForSelection ? `${API}/bills/${existingBillForSelection.id}/` : `${API}/bills/`,
+        { method: existingBillForSelection ? 'PUT' : 'POST', body },
+      )
       const saved = await response.json()
       setCalculation(saved)
       await refreshHistory()
-      setMessage('Bill saved. Your receipt is ready to download.')
+      setMessage(existingBillForSelection
+        ? 'Bill updated. Your receipt is ready to download.'
+        : 'Bill saved. Your receipt is ready to download.')
     } catch (cause) { setError(cause.message) }
     finally { setSaving(false) }
   }
@@ -315,15 +486,72 @@ function App() {
   async function downloadReceipt(billId) {
     setError('')
     try {
-      const response = await request(`${API}/bills/${billId}/receipt/`)
+      window.location.assign(`${API}/bills/${billId}/receipt/`)
+    } catch (cause) { setError(cause.message) }
+  }
+
+  async function printReceipt() {
+    if (!previousFile || !currentFile) {
+      setError('Upload both meter photos before opening the receipt PDF.')
+      return
+    }
+    if (!readingsAreNumeric) {
+      setError('Enter or confirm both meter readings before opening the receipt PDF.')
+      return
+    }
+    if (readingMismatch) {
+      setError('Current meter reading must be greater than or equal to the previous reading.')
+      return
+    }
+    if (!rate || Number(rate) <= 0) {
+      setError('Enter a unit rate greater than zero before opening the receipt PDF.')
+      return
+    }
+    if (!room.trim()) {
+      setError('Enter a room number in Bill details before opening the receipt PDF.')
+      return
+    }
+    if (!calculationMatchesInputs) {
+      setError('Wait for a valid bill calculation before opening the receipt PDF.')
+      return
+    }
+    setError('')
+    setMessage('')
+    if (calculation?.id) {
+      window.location.assign(`${API}/bills/${calculation.id}/receipt/?inline=1`)
+      return
+    }
+
+    const body = new FormData()
+    body.append('pg_name', pgName)
+    body.append('room_number', room)
+    body.append('tenant_name', tenant)
+    body.append('billing_month', `${month}-01`)
+    body.append('previous_reading', previous)
+    body.append('current_reading', current)
+    body.append('rate_per_unit', rate)
+    body.append('readings_confirmed', 'true')
+    body.append('previous_image', previousFile.file)
+    body.append('current_image', currentFile.file)
+
+    try {
+      const response = await fetch(`${API}/receipts/preview/`, { method: 'POST', body })
+      if (!response.ok) {
+        let detail = `Could not create PDF (${response.status})`
+        try {
+          const payload = await response.json()
+          detail = typeof payload === 'object' ? Object.values(payload).flat().join(' ') : detail
+        } catch {
+          // Keep the status-based message when the server does not return JSON.
+        }
+        throw new Error(detail)
+      }
       const blob = await response.blob()
       const url = URL.createObjectURL(blob)
-      const link = document.createElement('a')
-      link.href = url
-      link.download = `electricity-receipt-${billId}.pdf`
-      link.click()
-      URL.revokeObjectURL(url)
-    } catch (cause) { setError(cause.message) }
+      window.location.assign(url)
+    } catch (cause) {
+      setError(cause.message)
+    }
   }
 
   async function deleteBill(billId) {
@@ -338,11 +566,6 @@ function App() {
 
   const displayUnits = calculation?.units_consumed ?? '—'
   const displayTotal = calculation?.total_amount ?? '—'
-  const readingMismatch = previous !== '' && current !== ''
-    && Number.isFinite(Number(previous))
-    && Number.isFinite(Number(current))
-    && Number(current) < Number(previous)
-
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -382,11 +605,14 @@ function App() {
             <section className="panel readings-panel">
               <div className="panel-heading"><div><span className="panel-number">01</span><div><h3>Meter photos</h3><p>Add last month’s and this month’s photo. We’ll read them automatically.</p></div></div><span className="panel-required">* Required</span></div>
               <div className="upload-grid">
-                        <ImageUpload label="Previous month" inputId="previous-image" file={previousFile} onChange={(file) => chooseFile('previous', file)} busy={ocrBusy.previous} result={ocrResults.previous} reading={previous} correctionRequired={Boolean(ocrResults.previous && (!previous || ocrResults.previous.confidence < 0.9 || readingMismatch))} onReadingCorrection={(value) => correctReading('previous', value)} />
-                        <ImageUpload label="Current month" inputId="current-image" file={currentFile} onChange={(file) => chooseFile('current', file)} busy={ocrBusy.current} result={ocrResults.current} reading={current} correctionRequired={Boolean(ocrResults.current && (!current || ocrResults.current.confidence < 0.9 || readingMismatch))} onReadingCorrection={(value) => correctReading('current', value)} />
+                        <ImageUpload label="Previous month" inputId="previous-image" file={previousFile} onChange={(file) => chooseFile('previous', file)} busy={ocrBusy.previous} result={ocrResults.previous} reading={previous} correctionRequired={Boolean(ocrResults.previous && (!previous || ocrResults.previous.confidence < 0.9 || readingNeedsManualReview))} onReadingCorrection={(value) => correctReading('previous', value)} />
+                        <ImageUpload label="Current month" inputId="current-image" file={currentFile} onChange={(file) => chooseFile('current', file)} busy={ocrBusy.current} result={ocrResults.current} reading={current} correctionRequired={Boolean(ocrResults.current && (!current || ocrResults.current.confidence < 0.9 || readingNeedsManualReview))} onReadingCorrection={(value) => correctReading('current', value)} />
               </div>
               {readingMismatch && <div className="reading-warning" role="alert">
                 Current reading ({Number(current).toLocaleString('en-IN')}) is less than previous reading ({Number(previous).toLocaleString('en-IN')}). Correct the reading in the photo card; units and amount will calculate once both readings are valid.
+              </div>}
+              {readingScaleMismatch && !(readingCorrections.previous && readingCorrections.current) && !readingMismatch && <div className="reading-warning" role="alert">
+                These readings differ by at least 1,000×. OCR may have missed digits or selected another meter number. Check both photos, then focus and leave each reading field to confirm it, or correct any digits. Calculation resumes once both are reviewed.
               </div>}
               <div className="review-hint"><span className="hint-check"><Icon name="check" size={13} /></span> Readings are detected and calculated automatically. Check both photos before saving.</div>
             </section>
@@ -409,14 +635,18 @@ function App() {
           </div>
 
           <section className="panel receipt-panel" aria-live="polite">
-            <div className="receipt-head"><div className="receipt-title"><span className="receipt-icon"><Icon name="receipt" size={19} /></span><div><span className="eyebrow">BILL PREVIEW</span><h3>Your electricity receipt</h3></div></div><span className={`receipt-status ${calculation ? 'ready' : ''}`}><i />{calculation ? 'Calculated' : 'Awaiting readings'}</span></div>
+            <div className="receipt-head"><div className="receipt-title"><span className="receipt-icon"><Icon name="receipt" size={19} /></span><div><span className="eyebrow">BILL PREVIEW</span><h3>Your electricity receipt</h3></div></div><span className={`receipt-status ${calculation ? 'ready' : ''}`}><i />{calculation ? 'Calculated' : readingNeedsManualReview ? 'Review readings' : 'Awaiting readings'}</span></div>
             <div className="receipt-body">
               <div className="receipt-property"><span className="property-mark"><Icon name="bolt" size={19} /></span><div><strong>{pgName || settings.pg_name}</strong><span>{room ? `Room ${room}${tenant ? ` · ${tenant}` : ''}` : 'Room number pending'}</span></div></div>
               <div className="receipt-lines">
                 <div><span>Billing period</span><strong>{monthLabel}</strong></div><div><span>Previous reading</span><strong>{previous ? `${previous} kWh` : '—'}</strong></div><div><span>Current reading</span><strong>{current ? `${current} kWh` : '—'}</strong></div><div><span>Units consumed</span><strong>{displayUnits === '—' ? '—' : `${displayUnits} kWh`}</strong></div><div><span>Rate per unit</span><strong>{rate ? `${money(rate)} / kWh` : '—'}</strong></div>
               </div>
+              {(previousFile || currentFile) && <div className="receipt-meter-photos" aria-label="Meter photos">
+                {previousFile && <figure className="receipt-meter-photo"><img src={previousFile.preview} alt="Previous month meter" /><figcaption><span>Previous meter</span><strong>{previous || '—'} kWh</strong></figcaption></figure>}
+                {currentFile && <figure className="receipt-meter-photo"><img src={currentFile.preview} alt="Current month meter" /><figcaption><span>Current meter</span><strong>{current || '—'} kWh</strong></figcaption></figure>}
+              </div>}
               <div className="receipt-total"><span>Total electricity amount</span><strong>{displayTotal === '—' ? '—' : money(displayTotal)}</strong></div>
-              <div className="receipt-actions"><span><Icon name="clock" size={14} /> Bill date {today.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span><div><button className="secondary-button" type="button" onClick={() => window.print()}><Icon name="printer" size={15} /> Print</button><button className="primary-button" type="button" onClick={saveBill} disabled={!calculation || !previousFile || !currentFile || saving || !room}><Icon name="check" size={16} /> {saving ? 'Saving…' : 'Save bill'}</button></div></div>
+              <div className="receipt-actions"><span><Icon name="clock" size={14} /> Bill date {today.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span><div><button className="secondary-button" type="button" onClick={printReceipt} disabled={!receiptActionsReady} title="Open the receipt PDF in a new tab"><Icon name="printer" size={15} /> Open PDF to print</button><button className="primary-button" type="button" onClick={saveBill} disabled={!receiptActionsReady || saving}><Icon name="check" size={16} /> {saving ? 'Saving…' : existingBillForSelection ? 'Update bill' : 'Save bill'}</button>{receiptActionHint && <small className="receipt-action-hint" role="status">{receiptActionHint}</small>}</div></div>
             </div>
           </section>
 

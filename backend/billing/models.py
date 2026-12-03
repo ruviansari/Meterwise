@@ -5,7 +5,7 @@ from django.db import models
 
 
 class PropertySettings(models.Model):
-    pg_name = models.CharField(max_length=120, default='Maple House PG')
+    pg_name = models.CharField(max_length=120, default='Happy Home')
     default_rate = models.DecimalField(
         max_digits=10,
         decimal_places=4,

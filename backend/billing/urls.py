@@ -7,6 +7,7 @@ from .views import (
     CalculationView,
     OCRView,
     PropertySettingsView,
+    ReceiptPreviewView,
 )
 
 urlpatterns = [
@@ -15,5 +16,6 @@ urlpatterns = [
     path('bills/', BillListCreateView.as_view(), name='bill-list-create'),
     path('bills/<int:bill_id>/', BillDetailView.as_view(), name='bill-detail'),
     path('bills/<int:bill_id>/receipt/', BillReceiptView.as_view(), name='bill-receipt'),
+    path('receipts/preview/', ReceiptPreviewView.as_view(), name='receipt-preview'),
     path('settings/', PropertySettingsView.as_view(), name='property-settings'),
 ]

@@ -39,7 +39,8 @@ The API is available at `http://127.0.0.1:8001/api/`.
 | `POST` | `/api/calculate/` | Calculate units and amount from decimal readings and rate; requires `readings_confirmed: true`. |
 | `GET`, `POST` | `/api/bills/` | List history or save a bill (multipart form data also accepts meter images). |
 | `DELETE` | `/api/bills/<id>/` | Delete a bill and its uploaded images. |
-| `GET` | `/api/bills/<id>/receipt/` | Download a PDF receipt. |
+| `GET` | `/api/bills/<id>/receipt/` | Download a PDF receipt; add `?inline=1` to open it in a PDF viewer. |
+| `POST` | `/api/receipts/preview/` | Generate an inline print-ready PDF for the current unsaved bill and uploaded meter photos. |
 | `GET`, `PATCH` | `/api/settings/` | Read or update the PG name and default unit rate. |
 
 ## Run the frontend
@@ -66,7 +67,13 @@ npm run lint
 npm run build
 ```
 
-For each previous/current meter photo, choose **Upload photo** or **Take photo**. OCR starts automatically after capture/upload, and the preview shows the entire image without cropping. Frame every meter digit clearly, in focus, and well lit. Readings with less than 90% OCR confidence are not used; retake unclear photos or enter the visible reading in the correction field. If the current reading is below the previous reading, billing pauses and correction fields appear on the photo cards; correct the OCR result before units and the amount can be calculated. Once both readings are valid, the bill is calculated automatically. Review the complete photos, detected digits, and receipt before explicitly saving. Calculations use decimal arithmetic; the current reading must not be less than the previous reading, and the unit rate must be greater than zero.
+For each previous/current meter photo, choose **Upload photo** to select an existing image or **Take photo** to open the live camera preview, frame the meter, and capture it directly in the page. The camera asks for browser permission and prefers the rear-facing camera on phones. If live preview is unsupported or permission is unavailable, choose the device-camera fallback or upload a photo. OCR starts automatically after capture/upload, and the preview shows the entire image without cropping. Frame every meter digit clearly, in focus, and well lit. Readings with less than 90% OCR confidence are not used; retake unclear photos or enter the visible reading in the correction field. If the current reading is below the previous reading, billing pauses and correction fields appear on the photo cards. A difference of 1,000× or more also pauses calculation to catch likely OCR digit/serial-number errors; review both photos, then focus and leave each reading field to confirm it or correct any digits. Calculation resumes once both readings are reviewed. Review the complete photos, detected digits, and receipt before explicitly saving. Calculations use decimal arithmetic; the current reading must not be less than the previous reading, and the unit rate must be greater than zero.
+
+The receipt preview shows the PG name, previous/current readings, per-unit rate, total units, total amount, and small thumbnails of both meter photos. Saved PDF receipts include the same bill details and side-by-side previous/current meter photos.
+
+The property name defaults to **Happy Home**. Update the name or unit rate in Bill details and choose **Save property & rate** to keep the settings for future bills.
+
+Use **Open PDF to print** to open the print-ready receipt in the current tab and use the PDF viewer's print or download control. Use the browser's Back button to return to the dashboard. Saved bills open their stored receipt, while an unsaved calculation submits the draft to the preview endpoint without creating a bill-history record. The **Save bill** and **Open PDF to print** actions become available after both meter photos are uploaded, readings are reviewed, and the calculation is ready. A room number is also required; the receipt panel shows what is still needed.
 
 This starter has no user authentication and is intended for local development; add authentication and production deployment settings before exposing it to an untrusted network.
 
